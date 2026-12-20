@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/n0ko/autoresearch/internal/config"
+	"github.com/n0ko/autoresearch/internal/dedupe"
 	gitpkg "github.com/n0ko/autoresearch/internal/git"
+	"github.com/n0ko/autoresearch/internal/host"
 	"github.com/n0ko/autoresearch/internal/llm"
 	"github.com/n0ko/autoresearch/internal/loop"
 	"github.com/n0ko/autoresearch/internal/metrics"
@@ -23,11 +25,12 @@ type ChannelResult struct {
 	Channel     int
 	Worktree    *gitpkg.Worktree
 	MetricValue float64
-	Status      string // "keep", "discard", "crash"
+	Status      string // "keep", "discard", "crash", "skip"
 	Description string
 	Duration    time.Duration
 	Commit      string
 	Error       error
+	Fingerprint string
 }
 
 // Orchestrator manages parallel experiment execution.
@@ -38,6 +41,8 @@ type Orchestrator struct {
 	resLog    *results.Log
 	ob1Client *ob1.Client // nil if ob1 integration disabled
 	events    chan loop.Event
+	dedupeIdx *dedupe.Index
+	hostID    string
 }
 
 // NewOrchestrator creates a parallel orchestrator.
@@ -56,6 +61,8 @@ func NewOrchestrator(
 		resLog:    resLog,
 		ob1Client: ob1Client,
 		events:    make(chan loop.Event, 100),
+		hostID:    host.Detect().ID,
+		dedupeIdx: dedupe.NewIndexForHost(host.Detect().ID),
 	}
 }
 
@@ -85,6 +92,12 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 	bestMetric := metrics.WorstValue(o.cfg.Direction)
 	parser := metrics.NewParser(o.cfg.MetricPattern, o.cfg.Direction)
 
+	// Seed dedupe from prior results so a resumed run does not re-propose
+	// content already known not to improve.
+	if prior, err := o.resLog.ReadAll(); err == nil {
+		o.dedupeIdx.Seed(prior)
+	}
+
 	provider, err := llm.NewProvider(o.cfg)
 	if err != nil {
 		return fmt.Errorf("creating LLM provider: %w", err)
@@ -108,15 +121,16 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 
 	commit, _ := o.gitOps.CurrentCommit()
 	baselineResult_ := results.Result{
-		Timestamp:   time.Now().UTC(),
-		Iteration:   0,
-		Commit:      commit,
-		MetricName:  o.cfg.Metric,
-		MetricValue: baselineMetric,
-		BestMetric:  baselineMetric,
-		Status:      "keep",
+		Timestamp:    time.Now().UTC(),
+		Iteration:    0,
+		Commit:       commit,
+		MetricName:   o.cfg.Metric,
+		MetricValue:  baselineMetric,
+		BestMetric:   baselineMetric,
+		Status:       "keep",
 		DurationSecs: baselineResult.Duration.Seconds(),
-		Description: "baseline",
+		Description:  "baseline",
+		Host:         o.hostID,
 	}
 	o.resLog.Append(baselineResult_)
 	o.writeToOB1(ctx, baselineResult_)
@@ -172,8 +186,11 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 				DurationSecs: cr.Duration.Seconds(),
 				Description:  cr.Description,
 				Worktree:     cr.Worktree.Path,
+				Fingerprint:  cr.Fingerprint,
+				Host:         o.hostID,
 			}
 			o.resLog.Append(crResult)
+			o.dedupeIdx.Mark(cr.Fingerprint, cr.Status == "keep")
 			o.writeToOB1(ctx, crResult)
 
 			o.sendEvent(loop.Event{
@@ -274,6 +291,22 @@ func (o *Orchestrator) dispatchParallel(
 				return
 			}
 
+			// Dedupe: skip a channel whose proposed content already ran and did
+			// not improve. bestMetric is monotonic, so identical content cannot
+			// improve a now-equal-or-better bar; skipping cannot skip an
+			// improvement. The worktree is discarded without running.
+			fp := dedupe.Fingerprint(proposal.NewContent)
+			if o.dedupeIdx.ShouldSkip(fp) {
+				log.Printf("  Channel %d: SKIP (dedupe) content %s already tried", channel, fp[:12])
+				mu.Lock()
+				results = append(results, ChannelResult{
+					Channel: channel, Status: "skip",
+					Worktree: wt, Description: proposal.Description,
+				})
+				mu.Unlock()
+				return
+			}
+
 			// Apply change in worktree
 			if err := gitpkg.ApplyFileContent(wt.Path, proposal.TargetFile, proposal.NewContent); err != nil {
 				log.Printf("  Channel %d: apply failed: %v", channel, err)
@@ -309,11 +342,12 @@ func (o *Orchestrator) dispatchParallel(
 			expResult := expRunner.RunIn(ctx, wt.Path)
 
 			cr := ChannelResult{
-				Channel:  channel,
-				Worktree: wt,
-				Duration: expResult.Duration,
-				Commit:   commit,
+				Channel:     channel,
+				Worktree:    wt,
+				Duration:    expResult.Duration,
+				Commit:      commit,
 				Description: proposal.Description,
+				Fingerprint: fp,
 			}
 
 			if expResult.Crashed() {

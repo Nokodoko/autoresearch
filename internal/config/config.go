@@ -42,9 +42,9 @@ type Config struct {
 	NoTUI bool `mapstructure:"no_tui"`
 
 	// Paths (derived)
-	WorkDir    string `mapstructure:"-"`
-	ConfigDir  string `mapstructure:"-"`
-	ResultsLog string `mapstructure:"-"`
+	WorkDir     string `mapstructure:"-"`
+	ConfigDir   string `mapstructure:"-"`
+	ResultsLog  string `mapstructure:"-"`
 	WorktreeDir string `mapstructure:"-"`
 
 	// Dry run
@@ -53,6 +53,16 @@ type Config struct {
 	// OpenBrain integration (optional, disabled when OB1URL is empty)
 	OB1URL    string `mapstructure:"ob1_url"`
 	OB1APIKey string `mapstructure:"ob1_api_key"`
+
+	// Always-on supervision (see internal/supervise). When AlwaysOn is set the
+	// loop restarts on exit, writes a heartbeat, honors a stop-file kill switch,
+	// and enforces a per-tick budget. TUI is forced off in this mode.
+	AlwaysOn      bool          `mapstructure:"always_on"`
+	TickBudget    time.Duration `mapstructure:"tick_budget"`
+	RestartDelay  time.Duration `mapstructure:"restart_delay"`
+	MaxRestarts   int           `mapstructure:"max_restarts"`
+	HeartbeatPath string        `mapstructure:"heartbeat_path"`
+	StopPath      string        `mapstructure:"stop_path"`
 }
 
 // Load reads configuration from file, environment, and applies defaults.
@@ -117,6 +127,26 @@ func Load(configPath string) (*Config, error) {
 	// Default metric pattern
 	if cfg.MetricPattern == "" && cfg.Metric != "" {
 		cfg.MetricPattern = fmt.Sprintf(DefaultMetricPatternTemplate, cfg.Metric)
+	}
+
+	// Always-on supervision defaults.
+	if cfg.TickBudget <= 0 {
+		cfg.TickBudget = DefaultTickBudget
+	}
+	if cfg.RestartDelay <= 0 {
+		cfg.RestartDelay = DefaultRestartDelay
+	}
+	if cfg.HeartbeatPath == "" {
+		cfg.HeartbeatPath = filepath.Join(cfg.ConfigDir, "heartbeat.json")
+	}
+	if cfg.StopPath == "" {
+		cfg.StopPath = filepath.Join(cfg.ConfigDir, "STOP")
+	}
+
+	// Always-on mode is unattended: no interactive TUI.
+	if cfg.AlwaysOn {
+		cfg.TUI = false
+		cfg.NoTUI = true
 	}
 
 	// NoTUI overrides TUI

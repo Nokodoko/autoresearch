@@ -18,6 +18,7 @@ import (
 	"github.com/n0ko/autoresearch/internal/parallel"
 	"github.com/n0ko/autoresearch/internal/results"
 	"github.com/n0ko/autoresearch/internal/runner"
+	"github.com/n0ko/autoresearch/internal/supervise"
 	"github.com/n0ko/autoresearch/internal/tui"
 	"github.com/spf13/cobra"
 )
@@ -57,6 +58,10 @@ func main() {
 	runFlags.Bool("no-tui", false, "Disable TUI dashboard")
 	runFlags.String("run-command", "", "Command to run the script")
 	runFlags.Bool("dry-run", false, "Propose changes but don't execute")
+	runFlags.Bool("always-on", false, "Run forever: restart on exit, heartbeat, stop-file kill switch, per-tick budget")
+	runFlags.Duration("tick-budget", 0, "Wall-clock cap per always-on tick (0 = config default)")
+	runFlags.Duration("restart-delay", 0, "Pause between always-on ticks (0 = config default)")
+	runFlags.Int("max-restarts", 0, "Max always-on restarts (0 = unlimited)")
 
 	// --- init command ---
 	initCmd := &cobra.Command{
@@ -149,6 +154,18 @@ func runLoop(cmd *cobra.Command, cfgPath string) error {
 	if v, _ := flags.GetBool("dry-run"); v {
 		cfg.DryRun = true
 	}
+	if v, _ := flags.GetBool("always-on"); v {
+		cfg.AlwaysOn = true
+	}
+	if flags.Changed("tick-budget") {
+		cfg.TickBudget, _ = flags.GetDuration("tick-budget")
+	}
+	if flags.Changed("restart-delay") {
+		cfg.RestartDelay, _ = flags.GetDuration("restart-delay")
+	}
+	if flags.Changed("max-restarts") {
+		cfg.MaxRestarts, _ = flags.GetInt("max-restarts")
+	}
 
 	// Default branch name with timestamp
 	if cfg.Branch == "" {
@@ -174,6 +191,32 @@ func runLoop(cmd *cobra.Command, cfgPath string) error {
 		cancel()
 	}()
 
+	// runOnce builds a fresh set of components and runs one tick of the loop.
+	// In always-on mode the supervisor calls it again after each tick, so a
+	// restart starts from clean state (fresh baseline, fresh best metric) rather
+	// than resuming a possibly-corrupted in-memory engine.
+	runOnce := func(ctx context.Context) error {
+		return runOnce(cfg, ctx)
+	}
+
+	if cfg.AlwaysOn {
+		sup := supervise.New(supervise.Options{
+			HeartbeatPath: cfg.HeartbeatPath,
+			StopPath:      cfg.StopPath,
+			TickBudget:    cfg.TickBudget,
+			RestartDelay:  cfg.RestartDelay,
+			MaxRestarts:   cfg.MaxRestarts,
+		})
+		fmt.Printf("always-on: heartbeat=%s stop=%s tick_budget=%s restart_delay=%s max_restarts=%d\n",
+			cfg.HeartbeatPath, cfg.StopPath, cfg.TickBudget, cfg.RestartDelay, cfg.MaxRestarts)
+		return sup.Run(ctx, runOnce)
+	}
+
+	return runOnce(ctx)
+}
+
+// runOnce constructs the loop components and runs a single tick.
+func runOnce(cfg *config.Config, ctx context.Context) error {
 	// Initialize components
 	gitOps := git.NewOps(cfg.WorkDir)
 	resLog, err := results.NewLog(cfg.ResultsLog)

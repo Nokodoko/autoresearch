@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"github.com/n0ko/autoresearch/internal/config"
+	"github.com/n0ko/autoresearch/internal/dedupe"
 	gitpkg "github.com/n0ko/autoresearch/internal/git"
 	"github.com/n0ko/autoresearch/internal/guardrails"
+	"github.com/n0ko/autoresearch/internal/host"
 	"github.com/n0ko/autoresearch/internal/llm"
 	"github.com/n0ko/autoresearch/internal/metrics"
 	"github.com/n0ko/autoresearch/internal/ob1"
@@ -18,28 +20,31 @@ import (
 
 // Event represents a loop event for TUI updates.
 type Event struct {
-	Type       string  // "iteration_start", "proposal", "running", "result", "done", "error"
-	Iteration  int
-	Channel    int
-	Status     string  // "keep", "discard", "crash"
-	Metric     float64
-	BestMetric float64
+	Type        string // "iteration_start", "proposal", "running", "result", "done", "error"
+	Iteration   int
+	Channel     int
+	Status      string // "keep", "discard", "crash"
+	Metric      float64
+	BestMetric  float64
 	Description string
-	Error      string
+	Error       string
 }
 
 // Engine runs the core optimization loop.
 type Engine struct {
-	cfg         *config.Config
-	gitOps      *gitpkg.Ops
-	resLog      *results.Log
-	parser      *metrics.Parser
-	runner      *runner.Runner
-	provider    llm.Provider
-	guard       *guardrails.Guard
-	ob1Client   *ob1.Client // nil if ob1 integration disabled
-	bestMetric  float64
-	events      chan Event
+	cfg        *config.Config
+	gitOps     *gitpkg.Ops
+	resLog     *results.Log
+	parser     *metrics.Parser
+	runner     *runner.Runner
+	provider   llm.Provider
+	guard      *guardrails.Guard
+	ob1Client  *ob1.Client // nil if ob1 integration disabled
+	bestMetric float64
+	events     chan Event
+	dedupeIdx  *dedupe.Index
+	hostID     string
+	skipped    int
 }
 
 // NewEngine creates a new loop engine.
@@ -65,6 +70,8 @@ func NewEngine(
 		ob1Client:  ob1Client,
 		bestMetric: metrics.WorstValue(cfg.Direction),
 		events:     make(chan Event, 100),
+		hostID:     host.Detect().ID,
+		dedupeIdx:  dedupe.NewIndexForHost(host.Detect().ID),
 	}
 }
 
@@ -84,6 +91,12 @@ func (e *Engine) Run(ctx context.Context) error {
 	targetFile := e.cfg.TargetFile
 	if targetFile == "" {
 		targetFile = e.cfg.Script
+	}
+
+	// Seed the dedupe index from prior results so a resumed run does not
+	// re-propose content already known not to improve.
+	if prior, err := e.resLog.ReadAll(); err == nil {
+		e.dedupeIdx.Seed(prior)
 	}
 
 	log.Printf("Starting autoresearch loop: metric=%s, direction=%s, backend=%s",
@@ -152,6 +165,7 @@ func (e *Engine) runBaseline(ctx context.Context, targetFile string) error {
 		Status:       "keep",
 		DurationSecs: result.Duration.Seconds(),
 		Description:  "baseline",
+		Host:         e.hostID,
 	}
 	e.resLog.Append(r)
 	e.writeToOB1(ctx, r)
@@ -190,6 +204,20 @@ func (e *Engine) runIteration(ctx context.Context, targetFile string, iteration 
 
 	log.Printf("Iteration %d: %s", iteration, proposal.Description)
 
+	// 2b. Dedupe: skip a proposal whose target-file content has already been
+	// tried and did not improve. bestMetric is monotonic, so identical content
+	// cannot improve a now-equal-or-better bar; skipping it cannot skip an
+	// improvement. The iteration counter still advances (RecordSkip) so a run
+	// that keeps hitting dedupe terminates rather than spinning.
+	fp := dedupe.Fingerprint(proposal.NewContent)
+	if e.dedupeIdx.ShouldSkip(fp) {
+		e.skipped++
+		e.guard.RecordSkip()
+		log.Printf("Iteration %d SKIP (dedupe): content %s already tried and did not improve", iteration, fp[:12])
+		e.sendEvent(Event{Type: "result", Iteration: iteration, Status: "skip", BestMetric: e.bestMetric, Description: proposal.Description})
+		return nil
+	}
+
 	// 3. Apply the change
 	if err := gitpkg.ApplyFileContent(e.cfg.WorkDir, proposal.TargetFile, proposal.NewContent); err != nil {
 		return fmt.Errorf("applying change: %w", err)
@@ -224,8 +252,11 @@ func (e *Engine) runIteration(ctx context.Context, targetFile string, iteration 
 			DurationSecs: expResult.Duration.Seconds(),
 			Description:  proposal.Description,
 			Error:        truncate(fmt.Sprintf("%v", expResult.Err), 200),
+			Fingerprint:  fp,
+			Host:         e.hostID,
 		}
 		e.resLog.Append(r)
+		e.dedupeIdx.Mark(fp, false)
 		e.writeToOB1(ctx, r)
 		e.guard.RecordFailure()
 
@@ -252,8 +283,11 @@ func (e *Engine) runIteration(ctx context.Context, targetFile string, iteration 
 			DurationSecs: expResult.Duration.Seconds(),
 			Description:  proposal.Description,
 			Error:        err.Error(),
+			Fingerprint:  fp,
+			Host:         e.hostID,
 		}
 		e.resLog.Append(r)
+		e.dedupeIdx.Mark(fp, false)
 		e.writeToOB1(ctx, r)
 		e.guard.RecordFailure()
 
@@ -288,8 +322,11 @@ func (e *Engine) runIteration(ctx context.Context, targetFile string, iteration 
 		Status:       status,
 		DurationSecs: expResult.Duration.Seconds(),
 		Description:  proposal.Description,
+		Fingerprint:  fp,
+		Host:         e.hostID,
 	}
 	e.resLog.Append(r)
+	e.dedupeIdx.Mark(fp, improved)
 	e.writeToOB1(ctx, r)
 	e.guard.RecordSuccess()
 
