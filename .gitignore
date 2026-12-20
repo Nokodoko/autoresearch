@@ -25,8 +25,8 @@ AGENTS.md
 # Results file
 results.tsv
 
-# Go binary
-autoresearch
+# Go binary (repo-root only — must NOT match the cmd/autoresearch/ source dir)
+/autoresearch
 
 # autoresearch runtime
 .autoresearch/results.jsonl

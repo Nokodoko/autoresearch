@@ -13,6 +13,7 @@ import (
 	"github.com/n0ko/autoresearch/internal/guardrails"
 	"github.com/n0ko/autoresearch/internal/llm"
 	"github.com/n0ko/autoresearch/internal/loop"
+	"github.com/n0ko/autoresearch/internal/marketing"
 	"github.com/n0ko/autoresearch/internal/metrics"
 	"github.com/n0ko/autoresearch/internal/ob1"
 	"github.com/n0ko/autoresearch/internal/parallel"
@@ -93,7 +94,38 @@ func main() {
 	resultsCmd.Flags().Bool("best", false, "Show best result only")
 	resultsCmd.Flags().String("export", "", "Export format: json, csv, tsv")
 
-	rootCmd.AddCommand(runCmd, initCmd, statusCmd, resultsCmd)
+	// --- marketing command (drafts-only loop, G6) ---
+	var mktCfgPath string
+	marketingCmd := &cobra.Command{
+		Use:   "marketing",
+		Short: "Run the marketing draft loop (produces drafts for human review; never publishes)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runMarketing(cmd, mktCfgPath)
+		},
+	}
+	mktFlags := marketingCmd.Flags()
+	mktFlags.String("channel", "", "Marketing channel (default from config)")
+	mktFlags.IntP("iterations", "i", 0, "Max drafts to generate (0 = config/unlimited)")
+	mktFlags.String("llm-backend", "", "LLM provider: claude, openai, llamacpp, claude-cli")
+	mktFlags.String("llm-model", "", "Model name/path")
+	mktFlags.Bool("always-on", false, "Run forever: restart on exit, heartbeat, stop-file kill switch")
+	mktFlags.Duration("tick-budget", 0, "Wall-clock cap per always-on tick")
+	mktFlags.Duration("restart-delay", 0, "Pause between always-on ticks")
+	mktFlags.Int("max-restarts", 0, "Max always-on restarts (0 = unlimited)")
+	mktFlags.StringVarP(&mktCfgPath, "config", "c", "", "Path to config file")
+
+	// --- drafts command (view the marketing draft store) ---
+	draftsCmd := &cobra.Command{
+		Use:   "drafts",
+		Short: "Show marketing drafts awaiting human review",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runDrafts(cmd)
+		},
+	}
+	draftsCmd.Flags().String("status", "", "Filter by status: pending_review, approved, rejected")
+	draftsCmd.Flags().IntP("last", "n", 20, "Show last N drafts")
+
+	rootCmd.AddCommand(runCmd, initCmd, statusCmd, resultsCmd, marketingCmd, draftsCmd)
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
@@ -266,6 +298,159 @@ func runOnce(cfg *config.Config, ctx context.Context) error {
 		return app.RunWithEngine(ctx, engine)
 	}
 	return engine.Run(ctx)
+}
+
+// runMarketing runs the marketing draft loop. It builds an LLM-backed generator,
+// a draft store, and the loop engine, then runs it (optionally supervised). The
+// loop only ever writes drafts with status pending_review; nothing here publishes.
+func runMarketing(cmd *cobra.Command, cfgPath string) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return fmt.Errorf("loading config: %w", err)
+	}
+
+	flags := cmd.Flags()
+	if v, _ := flags.GetString("channel"); v != "" {
+		cfg.MarketingChannel = v
+	}
+	if flags.Changed("iterations") {
+		cfg.Iterations, _ = flags.GetInt("iterations")
+	}
+	if v, _ := flags.GetString("llm-backend"); v != "" {
+		cfg.LLMBackend = v
+	}
+	if v, _ := flags.GetString("llm-model"); v != "" {
+		cfg.LLMModel = v
+	}
+	if v, _ := flags.GetBool("always-on"); v {
+		cfg.AlwaysOn = true
+	}
+	if flags.Changed("tick-budget") {
+		cfg.TickBudget, _ = flags.GetDuration("tick-budget")
+	}
+	if flags.Changed("restart-delay") {
+		cfg.RestartDelay, _ = flags.GetDuration("restart-delay")
+	}
+	if flags.Changed("max-restarts") {
+		cfg.MaxRestarts, _ = flags.GetInt("max-restarts")
+	}
+
+	if err := cfg.EnsureDirs(); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		fmt.Println("\nReceived shutdown signal, finishing current draft...")
+		cancel()
+	}()
+
+	runOnce := func(ctx context.Context) error {
+		return runMarketingOnce(cfg, ctx)
+	}
+
+	if cfg.AlwaysOn {
+		sup := supervise.New(supervise.Options{
+			HeartbeatPath: cfg.HeartbeatPath,
+			StopPath:      cfg.StopPath,
+			TickBudget:    cfg.TickBudget,
+			RestartDelay:  cfg.RestartDelay,
+			MaxRestarts:   cfg.MaxRestarts,
+		})
+		fmt.Printf("marketing always-on: heartbeat=%s stop=%s drafts=%s\n",
+			cfg.HeartbeatPath, cfg.StopPath, cfg.DraftsFile)
+		return sup.Run(ctx, runOnce)
+	}
+	return runOnce(ctx)
+}
+
+// runMarketingOnce builds fresh marketing components and runs one tick.
+func runMarketingOnce(cfg *config.Config, ctx context.Context) error {
+	provider, err := llm.NewProvider(cfg)
+	if err != nil {
+		return fmt.Errorf("initializing LLM provider: %w", err)
+	}
+
+	store := marketing.NewDraftStore(cfg.DraftsFile)
+	guard := guardrails.New(cfg)
+
+	var ob1Client *ob1.Client
+	if cfg.OB1URL != "" {
+		ob1Client = ob1.NewClient(cfg.OB1URL, cfg.OB1APIKey, "marketing")
+		if err := ob1Client.Ping(ctx); err != nil {
+			fmt.Printf("Warning: OpenBrain (ob1) unreachable at %s: %v\n", cfg.OB1URL, err)
+			ob1Client = nil
+		}
+	}
+
+	gen := marketing.NewLLMGenerator(provider)
+	engine := marketing.NewEngine(gen, store, guard, ob1Client, cfg.MarketingChannel)
+
+	// Stream events so the operator sees each draft/skip as it happens.
+	done := make(chan struct{})
+	go func() {
+		for ev := range engine.Events() {
+			switch ev.Type {
+			case "draft":
+				fmt.Printf("draft #%d [%s] %q -> %s (pending review)\n", ev.Iteration, ev.Channel, ev.Title, cfg.DraftsFile)
+			case "skip":
+				fmt.Printf("skip #%d [%s] (dedupe)\n", ev.Iteration, ev.Channel)
+			case "error":
+				fmt.Printf("error #%d: %s\n", ev.Iteration, ev.Error)
+			}
+		}
+		close(done)
+	}()
+
+	err = engine.Run(ctx)
+	<-done
+	return err
+}
+
+// runDrafts prints the marketing draft store, optionally filtered by status.
+func runDrafts(cmd *cobra.Command) error {
+	cfg, err := config.Load("")
+	if err != nil {
+		return fmt.Errorf("loading config: %w", err)
+	}
+
+	store := marketing.NewDraftStore(cfg.DraftsFile)
+	drafts, err := store.ReadAll()
+	if err != nil {
+		return fmt.Errorf("reading drafts: %w", err)
+	}
+
+	statusFilter, _ := cmd.Flags().GetString("status")
+	last, _ := cmd.Flags().GetInt("last")
+
+	var shown []marketing.Draft
+	for _, d := range drafts {
+		if statusFilter != "" && string(d.Status) != statusFilter {
+			continue
+		}
+		shown = append(shown, d)
+	}
+	if last > 0 && last < len(shown) {
+		shown = shown[len(shown)-last:]
+	}
+
+	if len(shown) == 0 {
+		fmt.Println("No drafts.")
+		return nil
+	}
+
+	for _, d := range shown {
+		fmt.Printf("#%-4d %-14s [%s] %s\n", d.Iteration, d.Status, d.Channel, d.Title)
+		fmt.Printf("      id=%s  %s\n", d.ID, d.Timestamp.Format(time.RFC3339))
+	}
+	fmt.Printf("\n%d draft(s). Approve/reject by editing status in %s (a human action; the loop never does this).\n",
+		len(shown), cfg.DraftsFile)
+	return nil
 }
 
 func runInit() error {

@@ -19,4 +19,7 @@ const (
 	// Always-on supervision defaults.
 	DefaultTickBudget   = 6 * time.Hour
 	DefaultRestartDelay = 1 * time.Minute
+
+	// Marketing loop defaults.
+	DefaultMarketingChannel = "blog"
 )

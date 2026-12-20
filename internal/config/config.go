@@ -63,6 +63,10 @@ type Config struct {
 	MaxRestarts   int           `mapstructure:"max_restarts"`
 	HeartbeatPath string        `mapstructure:"heartbeat_path"`
 	StopPath      string        `mapstructure:"stop_path"`
+
+	// Marketing loop (see internal/marketing). Output is drafts only.
+	MarketingChannel string `mapstructure:"marketing_channel"`
+	DraftsFile       string `mapstructure:"drafts_file"`
 }
 
 // Load reads configuration from file, environment, and applies defaults.
@@ -141,6 +145,12 @@ func Load(configPath string) (*Config, error) {
 	}
 	if cfg.StopPath == "" {
 		cfg.StopPath = filepath.Join(cfg.ConfigDir, "STOP")
+	}
+	if cfg.MarketingChannel == "" {
+		cfg.MarketingChannel = DefaultMarketingChannel
+	}
+	if cfg.DraftsFile == "" {
+		cfg.DraftsFile = filepath.Join(cfg.ConfigDir, "drafts.jsonl")
 	}
 
 	// Always-on mode is unattended: no interactive TUI.
