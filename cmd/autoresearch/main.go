@@ -50,6 +50,7 @@ func main() {
 	runFlags.StringP("branch", "b", "", "Git branch for experiments")
 	runFlags.IntP("iterations", "i", 0, "Max iterations (0 = unlimited)")
 	runFlags.Float64P("threshold", "t", 0.0, "Min improvement to commit")
+	runFlags.Bool("second-opinion", false, "Re-measure a candidate before keeping it (second-opinion adoption re-check)")
 	runFlags.IntP("parallel", "p", config.DefaultParallel, "Parallel experiment channels")
 	runFlags.Duration("timeout", config.DefaultTimeout, "Max time per experiment")
 	runFlags.String("llm-backend", config.DefaultLLMBackend, "LLM provider: claude, openai, llamacpp, claude-cli")
@@ -176,6 +177,9 @@ func runLoop(cmd *cobra.Command, cfgPath string) error {
 	}
 	if flags.Changed("threshold") {
 		cfg.Threshold, _ = flags.GetFloat64("threshold")
+	}
+	if v, _ := flags.GetBool("second-opinion"); v {
+		cfg.SecondOpinion = true
 	}
 	if flags.Changed("parallel") {
 		cfg.Parallel, _ = flags.GetInt("parallel")

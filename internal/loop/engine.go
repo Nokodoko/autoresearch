@@ -344,6 +344,8 @@ func (e *Engine) runIteration(ctx context.Context, targetFile string, iteration 
 	// 6. Decide: keep or discard
 	improved := e.parser.IsBetterByThreshold(metricVal, e.bestMetric, e.guard.Threshold())
 	status := "discard"
+	prevBest := e.bestMetric
+	secondOpinionMetric := 0.0
 
 	if improved {
 		status = "keep"
@@ -355,18 +357,42 @@ func (e *Engine) runIteration(ctx context.Context, targetFile string, iteration 
 			iteration, e.cfg.Metric, metricVal, e.bestMetric)
 	}
 
+	// 6b. Second-opinion re-check (Recurva Finding 3): a single noisy
+	// measurement is a weak basis for adoption, so an improving candidate is
+	// re-measured once and kept only if the re-measurement independently
+	// clears the same bar. A crash, an unparseable re-run, or a re-measured
+	// value that is not better flips the decision to discard and reverts the
+	// commit exactly like the normal discard path.
+	if e.cfg.SecondOpinion && improved {
+		recheck := e.runner.Run(ctx)
+		recheckVal, recheckErr := 0.0, error(nil)
+		if !recheck.Crashed() {
+			recheckVal, recheckErr = e.parser.Parse(recheck.Output)
+		}
+		if recheckErr != nil || !e.parser.IsBetterByThreshold(recheckVal, prevBest, e.guard.Threshold()) {
+			log.Printf("Iteration %d DISCARD (second opinion): re-measured %.6f", iteration, recheckVal)
+			status = "discard"
+			e.bestMetric = prevBest
+			e.gitOps.RevertLastCommit()
+		} else {
+			secondOpinionMetric = recheckVal
+			log.Printf("Iteration %d KEEP (second opinion confirmed): %.6f", iteration, recheckVal)
+		}
+	}
+
 	r := results.Result{
-		Timestamp:    time.Now().UTC(),
-		Iteration:    iteration,
-		Commit:       commit,
-		MetricName:   e.cfg.Metric,
-		MetricValue:  metricVal,
-		BestMetric:   e.bestMetric,
-		Status:       status,
-		DurationSecs: expResult.Duration.Seconds(),
-		Description:  proposal.Description,
-		Fingerprint:  fp,
-		Host:         e.hostID,
+		Timestamp:           time.Now().UTC(),
+		Iteration:           iteration,
+		Commit:              commit,
+		MetricName:          e.cfg.Metric,
+		MetricValue:         metricVal,
+		BestMetric:          e.bestMetric,
+		Status:              status,
+		DurationSecs:        expResult.Duration.Seconds(),
+		Description:         proposal.Description,
+		Fingerprint:         fp,
+		Host:                e.hostID,
+		SecondOpinionMetric: secondOpinionMetric,
 	}
 	e.resLog.Append(r)
 	e.dedupeIdx.Mark(fp, status)

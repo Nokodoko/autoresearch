@@ -27,6 +27,11 @@ type Result struct {
 	Error        string    `json:"error"`
 	Fingerprint  string    `json:"fingerprint,omitempty"` // content hash of the proposed target file (dedupe)
 	Host         string    `json:"host,omitempty"`        // host ID the metric was measured on (host-scoped dedupe)
+
+	// SecondOpinionMetric is the independent re-measurement taken before
+	// keeping a candidate (second-opinion re-check, Recurva Finding 3).
+	// Zero when the re-check did not run or did not confirm.
+	SecondOpinionMetric float64 `json:"second_opinion_metric,omitempty"`
 }
 
 // Log manages the append-only JSONL results file.

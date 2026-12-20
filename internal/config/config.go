@@ -25,6 +25,10 @@ type Config struct {
 	Parallel   int           `mapstructure:"parallel"`
 	Timeout    time.Duration `mapstructure:"timeout"`
 
+	// SecondOpinion re-measures a candidate before keeping it; see the
+	// second-opinion re-check in internal/loop (Recurva Finding 3).
+	SecondOpinion bool `mapstructure:"second_opinion"`
+
 	// LLM
 	LLMBackend     string  `mapstructure:"llm_backend"`
 	LLMModel       string  `mapstructure:"llm_model"`
@@ -90,6 +94,7 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("tui", true)
 	v.SetDefault("iterations", 0)
 	v.SetDefault("threshold", 0.0)
+	v.SetDefault("second_opinion", false)
 
 	// Config file
 	if configPath != "" {
