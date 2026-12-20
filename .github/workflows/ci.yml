@@ -23,4 +23,22 @@ jobs:
         run: go vet ./...
 
       - name: Test
+        env:
+          AUTORESEARCH_LEAN_TRACE: ${{ runner.temp }}/Trace.lean
         run: go test -race -count=1 ./...
+
+      - name: Verify autoresearch decisions with Lean 4
+        working-directory: ${{ runner.temp }}
+        run: |
+          test -s Trace.lean
+          test "$(grep -Ec '^theorem (maximize|minimize)_' Trace.lean)" -ge 12
+          curl -fLsS --retry 3 -o lean.tar.zst https://github.com/leanprover/lean4/releases/download/v4.37.0/lean-4.37.0-linux.tar.zst
+          echo '7b808df6098591a7f3ce1d473e7a6d55043683fc9fb35242db744ce871f25a43  lean.tar.zst' | sha256sum -c -
+          tar --zstd -xf lean.tar.zst
+          lean-4.37.0-linux/bin/lean -DwarningAsError=true Trace.lean
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: autoresearch-proofs
+          path: ${{ runner.temp }}/Trace.lean
+          if-no-files-found: error

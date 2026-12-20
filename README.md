@@ -1,5 +1,7 @@
 # autoresearch
 
+[![CI: Go tests and Lean proofs](https://github.com/Nokodoko/autoresearch/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Nokodoko/autoresearch/actions/workflows/ci.yml)
+
 ![teaser](progress.png)
 
 *One day, frontier AI research used to be done by meat computers in between eating, sleeping, having other fun, and synchronizing once in a while using sound wave interconnect in the ritual of "group meeting". That era is long gone. Research is now entirely the domain of autonomous swarms of AI agents running across compute cluster megastructures in the skies. The agents claim that we are now in the 10,205th generation of the code base, in any case no one could tell if that's right or wrong as the "code" is now a self-modifying binary that has grown beyond human comprehension. This repo is the story of how it all began. -@karpathy, March 2026*.
@@ -17,6 +19,12 @@ The repo is deliberately kept small and only really has three files that matter:
 By design, training runs for a **fixed 5-minute time budget** (wall clock, excluding startup/compilation), regardless of the details of your compute. The metric is **val_bpb** (validation bits per byte) — lower is better, and vocab-size-independent so architectural changes are fairly compared.
 
 If you are new to neural networks, this ["Dummy's Guide"](https://x.com/hooeem/status/2030720614752039185) looks pretty good for a lot more context.
+
+## What CI proves
+
+[The autoresearch test](internal/loop/optimization_test.go) runs the Go engine in temporary Git repositories with deterministic proposals. Each measured trial generates a Lean theorem checking the logged keep/discard decision and resulting best score. [The Lean model](internal/loop/Optimization.lean) also proves that a valid step never worsens the best score. CI checks the proofs and publishes them as the **autoresearch-proofs** artifact.
+
+These checks cover integer scores, both optimization directions, ties, regressions and improvement thresholds. They do not prove that a model change generalizes or that all floating-point inputs behave like integers.
 
 ## Quick start
 
