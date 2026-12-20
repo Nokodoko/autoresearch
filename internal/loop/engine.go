@@ -8,6 +8,7 @@ import (
 
 	"github.com/n0ko/autoresearch/internal/config"
 	"github.com/n0ko/autoresearch/internal/dedupe"
+	"github.com/n0ko/autoresearch/internal/eval"
 	gitpkg "github.com/n0ko/autoresearch/internal/git"
 	"github.com/n0ko/autoresearch/internal/guardrails"
 	"github.com/n0ko/autoresearch/internal/host"
@@ -47,6 +48,7 @@ type Engine struct {
 	skipped    int
 	targetFile string
 	prepared   bool
+	evalCh     *eval.Channel // nil = eval channel disabled
 }
 
 // NewEngine creates a new loop engine.
@@ -75,6 +77,20 @@ func NewEngine(
 		hostID:     host.Detect().ID,
 		dedupeIdx:  dedupe.NewIndexForHost(host.Detect().ID),
 	}
+}
+
+// EvalChannel returns the engine's evaluation channel, or nil if disabled.
+func (e *Engine) EvalChannel() *eval.Channel {
+	return e.evalCh
+}
+
+// EnableEvalChannel creates the evaluation channel if absent and returns it.
+// It is idempotent: a second call returns the existing channel.
+func (e *Engine) EnableEvalChannel() *eval.Channel {
+	if e.evalCh == nil {
+		e.evalCh = eval.NewChannel()
+	}
+	return e.evalCh
 }
 
 // Events returns the event channel for TUI updates.
@@ -356,6 +372,30 @@ func (e *Engine) runIteration(ctx context.Context, targetFile string, iteration 
 	e.dedupeIdx.Mark(fp, status)
 	e.writeToOB1(ctx, r)
 	e.guard.RecordSuccess()
+
+	if e.evalCh != nil {
+		e.evalCh.AppendX(eval.Record{
+			Iteration:   iteration,
+			Metric:      metricVal,
+			Status:      status,
+			Description: proposal.Description,
+			Timestamp:   time.Now().UTC(),
+		})
+		// Y is sealed from the method (Recurva X/Y separation): a held-out
+		// re-measurement used only for retention/diagnostics, never shown to
+		// the method. Best-effort: a crash or unparseable re-run skips Y.
+		if yResult := e.runner.Run(ctx); !yResult.Crashed() {
+			if yMetric, err := e.parser.Parse(yResult.Output); err == nil {
+				e.evalCh.AppendY(eval.Record{
+					Iteration:   iteration,
+					Metric:      yMetric,
+					Status:      status,
+					Description: proposal.Description,
+					Timestamp:   time.Now().UTC(),
+				})
+			}
+		}
+	}
 
 	e.sendEvent(Event{
 		Type: "result", Iteration: iteration, Status: status,
