@@ -45,6 +45,8 @@ type Engine struct {
 	dedupeIdx  *dedupe.Index
 	hostID     string
 	skipped    int
+	targetFile string
+	prepared   bool
 }
 
 // NewEngine creates a new loop engine.
@@ -80,60 +82,85 @@ func (e *Engine) Events() chan Event {
 	return e.events
 }
 
-// Run executes the optimization loop until halted.
+// Run executes the optimization loop until halted. It is Prepare followed by
+// Step until the guard stops or ctx is cancelled.
 func (e *Engine) Run(ctx context.Context) error {
-	// Set up experiment branch
-	if err := e.setupBranch(); err != nil {
-		return fmt.Errorf("setting up branch: %w", err)
+	if err := e.Prepare(ctx); err != nil {
+		return err
 	}
-
-	// Determine target file
-	targetFile := e.cfg.TargetFile
-	if targetFile == "" {
-		targetFile = e.cfg.Script
-	}
-
-	// Seed the dedupe index from prior results so a resumed run does not
-	// re-propose content already known not to improve.
-	if prior, err := e.resLog.ReadAll(); err == nil {
-		e.dedupeIdx.Seed(prior)
-	}
-
-	log.Printf("Starting autoresearch loop: metric=%s, direction=%s, backend=%s",
-		e.cfg.Metric, e.cfg.Direction, e.cfg.LLMBackend)
-
-	// Run baseline first (iteration 0)
-	if err := e.runBaseline(ctx, targetFile); err != nil {
-		return fmt.Errorf("baseline run: %w", err)
-	}
-
-	// Main loop
 	for {
 		if err := e.guard.ShouldContinue(); err != nil {
 			log.Printf("Halting: %s", err)
 			e.sendEvent(Event{Type: "done", BestMetric: e.bestMetric})
 			break
 		}
-
 		if ctx.Err() != nil {
 			log.Println("Context cancelled, halting loop")
 			e.sendEvent(Event{Type: "done", BestMetric: e.bestMetric})
 			break
 		}
-
-		iteration := e.guard.Iteration()
-		e.sendEvent(Event{Type: "iteration_start", Iteration: iteration})
-
-		if err := e.runIteration(ctx, targetFile, iteration); err != nil {
-			log.Printf("Iteration %d error: %v", iteration, err)
-			e.guard.RecordFailure()
-			e.sendEvent(Event{Type: "error", Iteration: iteration, Error: err.Error()})
+		if err := e.Step(ctx); err != nil {
+			log.Printf("Iteration error: %v", err)
 			continue
 		}
 	}
-
 	e.printSummary()
 	return nil
+}
+
+// Prepare sets up the experiment branch, seeds the dedupe index from prior
+// results, and runs the baseline (iteration 0). It is idempotent: a second
+// call is a no-op. Run calls it; the resident server calls it once at startup
+// so the engine's live state (bestMetric, dedupe index) is established before
+// any prompt drives a Step.
+func (e *Engine) Prepare(ctx context.Context) error {
+	if e.prepared {
+		return nil
+	}
+	if err := e.setupBranch(); err != nil {
+		return fmt.Errorf("setting up branch: %w", err)
+	}
+	e.targetFile = e.cfg.TargetFile
+	if e.targetFile == "" {
+		e.targetFile = e.cfg.Script
+	}
+	if prior, err := e.resLog.ReadAll(); err == nil {
+		e.dedupeIdx.Seed(prior)
+	}
+	log.Printf("Starting autoresearch loop: metric=%s, direction=%s, backend=%s",
+		e.cfg.Metric, e.cfg.Direction, e.cfg.LLMBackend)
+	if err := e.runBaseline(ctx, e.targetFile); err != nil {
+		return fmt.Errorf("baseline run: %w", err)
+	}
+	e.prepared = true
+	return nil
+}
+
+// Step runs a single optimization iteration against the engine's live state,
+// advancing the guard's iteration counter. It returns the iteration's error
+// (already recorded as a failure) so the caller can log it; the loop keeps
+// going regardless. The resident server calls Step once per inbound prompt.
+// It must be called after Prepare and never concurrently (the resident's busy
+// guard guarantees single ownership).
+func (e *Engine) Step(ctx context.Context) error {
+	if !e.prepared {
+		return fmt.Errorf("engine not prepared: call Prepare before Step")
+	}
+	iteration := e.guard.Iteration()
+	e.sendEvent(Event{Type: "iteration_start", Iteration: iteration})
+	if err := e.runIteration(ctx, e.targetFile, iteration); err != nil {
+		e.guard.RecordFailure()
+		e.sendEvent(Event{Type: "error", Iteration: iteration, Error: err.Error()})
+		return err
+	}
+	return nil
+}
+
+// Status renders the engine's live state as a one-line summary, for a resident
+// prompt that asks for status without running an iteration.
+func (e *Engine) Status() string {
+	return fmt.Sprintf("metric=%s best=%.6f iteration=%d skipped=%d prepared=%t",
+		e.cfg.Metric, e.bestMetric, e.guard.Iteration(), e.skipped, e.prepared)
 }
 
 // runBaseline runs the script as-is to establish the baseline metric.

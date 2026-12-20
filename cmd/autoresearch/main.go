@@ -17,6 +17,7 @@ import (
 	"github.com/n0ko/autoresearch/internal/metrics"
 	"github.com/n0ko/autoresearch/internal/ob1"
 	"github.com/n0ko/autoresearch/internal/parallel"
+	"github.com/n0ko/autoresearch/internal/resident"
 	"github.com/n0ko/autoresearch/internal/results"
 	"github.com/n0ko/autoresearch/internal/runner"
 	"github.com/n0ko/autoresearch/internal/supervise"
@@ -125,7 +126,25 @@ func main() {
 	draftsCmd.Flags().String("status", "", "Filter by status: pending_review, approved, rejected")
 	draftsCmd.Flags().IntP("last", "n", 20, "Show last N drafts")
 
-	rootCmd.AddCommand(runCmd, initCmd, statusCmd, resultsCmd, marketingCmd, draftsCmd)
+	// --- serve command (resident stateful loop, B2 option B) ---
+	var serveCfgPath string
+	serveCmd := &cobra.Command{
+		Use:   "serve",
+		Short: "Run as a resident server: build the loop once, answer prompts over a unix socket",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runServe(cmd, serveCfgPath)
+		},
+	}
+	serveFlags := serveCmd.Flags()
+	serveFlags.StringP("script", "s", "", "Path to experiment script (required)")
+	serveFlags.StringP("metric", "m", "", "Metric name to parse from output (required)")
+	serveFlags.StringP("branch", "b", "", "Git branch for experiments")
+	serveFlags.String("socket", "", "Unix socket path (0 = config default)")
+	serveFlags.String("llm-backend", "", "LLM provider: claude, openai, llamacpp")
+	serveFlags.String("llm-model", "", "Model name/path")
+	serveFlags.StringVarP(&serveCfgPath, "config", "c", "", "Path to config file")
+
+	rootCmd.AddCommand(runCmd, initCmd, statusCmd, resultsCmd, marketingCmd, draftsCmd, serveCmd)
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
@@ -247,15 +266,25 @@ func runLoop(cmd *cobra.Command, cfgPath string) error {
 	return runOnce(ctx)
 }
 
-// runOnce constructs the loop components and runs a single tick.
-func runOnce(cfg *config.Config, ctx context.Context) error {
-	// Initialize components
+// engineBundle is the assembled single-threaded loop plus the collaborators a
+// caller may need (the parallel orchestrator wants gitOps and ob1Client). The
+// caller owns resLog and must Close it.
+type engineBundle struct {
+	engine    *loop.Engine
+	resLog    *results.Log
+	gitOps    *git.Ops
+	ob1Client *ob1.Client
+}
+
+// buildEngine constructs the loop components. It is shared by runOnce (single
+// tick) and runServe (resident) so the two never drift in how an engine is
+// assembled.
+func buildEngine(cfg *config.Config, ctx context.Context) (*engineBundle, error) {
 	gitOps := git.NewOps(cfg.WorkDir)
 	resLog, err := results.NewLog(cfg.ResultsLog)
 	if err != nil {
-		return fmt.Errorf("initializing results log: %w", err)
+		return nil, fmt.Errorf("initializing results log: %w", err)
 	}
-	defer resLog.Close()
 
 	metricParser := metrics.NewParser(cfg.MetricPattern, cfg.Direction)
 	expRunner := runner.New(cfg.RunCommand, cfg.Script, cfg.Timeout, cfg.WorkDir)
@@ -263,10 +292,10 @@ func runOnce(cfg *config.Config, ctx context.Context) error {
 
 	provider, err := llm.NewProvider(cfg)
 	if err != nil {
-		return fmt.Errorf("initializing LLM provider: %w", err)
+		resLog.Close()
+		return nil, fmt.Errorf("initializing LLM provider: %w", err)
 	}
 
-	// Initialize ob1 client (optional, nil if disabled).
 	var ob1Client *ob1.Client
 	if cfg.OB1URL != "" {
 		ob1Client = ob1.NewClient(cfg.OB1URL, cfg.OB1APIKey, cfg.Branch)
@@ -279,12 +308,26 @@ func runOnce(cfg *config.Config, ctx context.Context) error {
 		}
 	}
 
-	// Build the engine
-	engine := loop.NewEngine(cfg, gitOps, resLog, metricParser, expRunner, provider, guard, ob1Client)
+	return &engineBundle{
+		engine:    loop.NewEngine(cfg, gitOps, resLog, metricParser, expRunner, provider, guard, ob1Client),
+		resLog:    resLog,
+		gitOps:    gitOps,
+		ob1Client: ob1Client,
+	}, nil
+}
+
+// runOnce constructs the loop components and runs a single tick.
+func runOnce(cfg *config.Config, ctx context.Context) error {
+	b, err := buildEngine(cfg, ctx)
+	if err != nil {
+		return err
+	}
+	defer b.resLog.Close()
+	engine := b.engine
 
 	// Run parallel or single-threaded
 	if cfg.Parallel > 1 {
-		orch := parallel.NewOrchestrator(cfg, engine, gitOps, resLog, ob1Client)
+		orch := parallel.NewOrchestrator(cfg, engine, b.gitOps, b.resLog, b.ob1Client)
 		if cfg.TUI {
 			app := tui.NewApp(cfg, orch.Events())
 			return app.RunWithOrchestrator(ctx, orch)
@@ -298,6 +341,98 @@ func runOnce(cfg *config.Config, ctx context.Context) error {
 		return app.RunWithEngine(ctx, engine)
 	}
 	return engine.Run(ctx)
+}
+
+// runServe runs the loop as a resident server: it builds the engine once,
+// prepares it (baseline + dedupe seed), then answers prompts over a unix
+// socket. Because the engine is built once and never rebuilt, its live state
+// (bestMetric, dedupe index) survives across prompts — the property that
+// distinguishes this from a cold-start exec. Resident mode is single-threaded
+// (Parallel forced to 1): the busy guard makes the engine single-owner, and
+// the parallel orchestrator has its own lifecycle that does not fit a
+// one-handler-at-a-time server.
+func runServe(cmd *cobra.Command, cfgPath string) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return fmt.Errorf("loading config: %w", err)
+	}
+	flags := cmd.Flags()
+	if v, _ := flags.GetString("script"); v != "" {
+		cfg.Script = v
+	}
+	if v, _ := flags.GetString("metric"); v != "" {
+		cfg.Metric = v
+		if cfg.MetricPattern == "" {
+			cfg.MetricPattern = fmt.Sprintf(config.DefaultMetricPatternTemplate, v)
+		}
+	}
+	if v, _ := flags.GetString("branch"); v != "" {
+		cfg.Branch = v
+	}
+	if v, _ := flags.GetString("socket"); v != "" {
+		cfg.ResidentSock = v
+	}
+	if v, _ := flags.GetString("llm-backend"); v != "" {
+		cfg.LLMBackend = v
+	}
+	if v, _ := flags.GetString("llm-model"); v != "" {
+		cfg.LLMModel = v
+	}
+	cfg.Resident = true
+	cfg.Parallel = 1
+
+	if cfg.Branch == "" {
+		cfg.Branch = fmt.Sprintf("autoresearch/%s", time.Now().Format("20060102-150405"))
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		fmt.Println("\nReceived shutdown signal, closing resident server...")
+		cancel()
+	}()
+
+	b, err := buildEngine(cfg, ctx)
+	if err != nil {
+		return err
+	}
+	defer b.resLog.Close()
+
+	if err := b.engine.Prepare(ctx); err != nil {
+		return fmt.Errorf("resident prepare: %w", err)
+	}
+
+	handler := func(ctx context.Context, req resident.Request) (string, error) {
+		switch req.Prompt {
+		case "status", "best", "":
+			return b.engine.Status(), nil
+		default:
+			if err := b.engine.Step(ctx); err != nil {
+				return "", fmt.Errorf("iteration failed: %w", err)
+			}
+			return "stepped; " + b.engine.Status(), nil
+		}
+	}
+
+	srv, err := resident.NewServer(cfg.ResidentSock, handler)
+	if err != nil {
+		return err
+	}
+	if err := srv.Listen(); err != nil {
+		return err
+	}
+	defer srv.Close()
+	fmt.Printf("resident: listening on %s (engine prepared: %s)\n", cfg.ResidentSock, b.engine.Status())
+	return srv.Serve(ctx)
 }
 
 // runMarketing runs the marketing draft loop. It builds an LLM-backed generator,

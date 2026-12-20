@@ -67,6 +67,12 @@ type Config struct {
 	// Marketing loop (see internal/marketing). Output is drafts only.
 	MarketingChannel string `mapstructure:"marketing_channel"`
 	DraftsFile       string `mapstructure:"drafts_file"`
+
+	// Resident server (see internal/resident). When Resident is set the loop
+	// builds its engine once and answers fleet_bus prompts over a unix socket,
+	// so live state survives across prompts. TUI is forced off in this mode.
+	Resident     bool   `mapstructure:"resident"`
+	ResidentSock string `mapstructure:"resident_socket"`
 }
 
 // Load reads configuration from file, environment, and applies defaults.
@@ -152,9 +158,12 @@ func Load(configPath string) (*Config, error) {
 	if cfg.DraftsFile == "" {
 		cfg.DraftsFile = filepath.Join(cfg.ConfigDir, "drafts.jsonl")
 	}
+	if cfg.ResidentSock == "" {
+		cfg.ResidentSock = filepath.Join(cfg.ConfigDir, "resident.sock")
+	}
 
-	// Always-on mode is unattended: no interactive TUI.
-	if cfg.AlwaysOn {
+	// Always-on and resident modes are unattended: no interactive TUI.
+	if cfg.AlwaysOn || cfg.Resident {
 		cfg.TUI = false
 		cfg.NoTUI = true
 	}
