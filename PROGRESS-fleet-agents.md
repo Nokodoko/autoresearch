@@ -1,18 +1,50 @@
 # Progress — fleet_agents gap analysis (G1–G6)
 
-Status: G1, G2, G3 implemented + tested (race-clean), **uncommitted**. G4 blocked.
-G5 = no-op (premise false). G6 not started. Authored 2026-12-19 in session
+Status: G1, G2, G3 implemented + tested (race-clean), **committed** on branch
+`feat/fleet-agents-loop` (commit `90e9693`), split cleanly from the operator's
+WIP (which remains uncommitted in the working tree). G4 blocked. G5 = no-op
+(premise false). G6 not started. Authored 2026-12-19 in session
 `1796824509069072111-10161ad6`. Specs live in the icarus tree:
 `SPEC/fleet_agents/` and `SPEC/fleet_bus/` (branch `feat/fleet-agents`, worktree
 `/home/n0ko/Programs/ai/icarus-wt/fleet-agents`).
 
-## Why uncommitted
+## Commit split (done)
 
-This repo carries the operator's own uncommitted WIP (`internal/llm/provider.go`,
-`internal/parallel/orchestrator.go`, `internal/llm/claude_cli.go`, and a
-`claude-cli` hunk in `config.go`/`main.go`). `orchestrator.go` now mixes the
-operator's WIP with my dedupe/host hunks, so a clean commit needs `git add -p`
-splitting. Do not `git commit -a`.
+The operator's WIP (`internal/llm/provider.go`, `internal/llm/claude_cli.go`, a
+`claude-cli` hunk in `config.go`/`main.go`, and a `branchName` `%s/exp-`→`%s-exp-`
+change in `orchestrator.go`) was interleaved with my hunks. Split method: stage
+purely-mine files whole; for the 3 mixed files, revert only the operator's
+identified lines, stage, then restore their working version. Result: commit
+`90e9693` contains only my changes; the operator's WIP is still uncommitted in
+the working tree and the combined tree builds. NOTE: `internal/results/log.go`
+(where I added `Host`/`Fingerprint`) is gitignored (`results/` rule) and NOT
+tracked at HEAD — a pre-existing repo property (HEAD's own engine.go imports it),
+so a clean clone of this repo does not build regardless of this commit.
+(The pre-split working-tree backup under `/tmp/ar-wip-backup/` was removed after
+the split was verified; the operator's WIP is intact in the working tree.)
+
+**Gitignore fix (commit `a822355`):** the unanchored `results/` pattern matched
+the Go source package `internal/results/` (imported by HEAD's `engine.go`), so a
+clean clone did not build. Anchored the repo-root runtime/build dirs (`/results/`,
+`/worktrees/`, `/queue/`, `/dev/`, `/build/`, `/dist/`, `/wheels/`) and tracked
+`internal/results/`. Verified by cloning `feat/fleet-agents-loop` to a clean dir:
+`go build ./...` OK and the four new packages' tests pass from the clone.
+
+## G6 — marketing loop (DONE, commit `5193175`)
+
+New `internal/marketing/` (separate loop, not an autoresearch instance, per the
+spec). Reuses `guardrails`, `dedupe`, `host`, `ob1`. Output is **drafts only**.
+
+Safety invariant is structural, not a comment:
+- `DraftStore` has no publish/send/post method; `Append` forces
+  `StatusPendingReview` so the loop cannot self-approve.
+- `TestDraftStoreHasNoOutwardMethod` fails if an outward method is ever added;
+  `TestAppendForcesPendingReview` proves self-approval is impossible.
+- Dedupe skips copy already in the review queue.
+
+6 tests, `-race` clean. **CLI wiring deferred**: `cmd/autoresearch/main.go`
+carries the operator's uncommitted WIP, so a `marketing` subcommand is left for
+a clean-tree edit.
 
 ## G1 — always-on wrapper (DONE)
 
