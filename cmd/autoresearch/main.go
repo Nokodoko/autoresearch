@@ -52,7 +52,7 @@ func main() {
 	runFlags.Float64P("threshold", "t", 0.0, "Min improvement to commit")
 	runFlags.IntP("parallel", "p", config.DefaultParallel, "Parallel experiment channels")
 	runFlags.Duration("timeout", config.DefaultTimeout, "Max time per experiment")
-	runFlags.String("llm-backend", config.DefaultLLMBackend, "LLM provider: claude, openai, llamacpp")
+	runFlags.String("llm-backend", config.DefaultLLMBackend, "LLM provider: claude, openai, llamacpp, claude-cli")
 	runFlags.String("llm-model", "", "Model name/path")
 	runFlags.String("direction", config.DefaultDirection, "Optimization direction: minimize or maximize")
 	runFlags.String("target-file", "", "File the LLM should modify")

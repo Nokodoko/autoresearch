@@ -43,6 +43,8 @@ func NewProvider(cfg *config.Config) (Provider, error) {
 		return NewOpenAIProvider(cfg.LLMModel, cfg.LLMTemperature)
 	case "llamacpp":
 		return NewLlamaCppProvider(cfg.LLMModel, cfg.LLMTemperature)
+	case "claude-cli":
+		return NewClaudeCLIProvider(cfg.LLMModel)
 	default:
 		return nil, fmt.Errorf("unknown LLM backend: %s", cfg.LLMBackend)
 	}

@@ -193,8 +193,8 @@ func (c *Config) Validate() error {
 	if c.Timeout <= 0 {
 		return fmt.Errorf("--timeout must be > 0")
 	}
-	if c.LLMBackend != "claude" && c.LLMBackend != "openai" && c.LLMBackend != "llamacpp" {
-		return fmt.Errorf("--llm-backend must be 'claude', 'openai', or 'llamacpp', got %q", c.LLMBackend)
+	if c.LLMBackend != "claude" && c.LLMBackend != "openai" && c.LLMBackend != "llamacpp" && c.LLMBackend != "claude-cli" {
+		return fmt.Errorf("--llm-backend must be 'claude', 'openai', 'llamacpp', or 'claude-cli', got %q", c.LLMBackend)
 	}
 	return nil
 }
