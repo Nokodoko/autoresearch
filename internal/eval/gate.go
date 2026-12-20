@@ -37,3 +37,15 @@ func (g *Gate) NoiseFloor() float64 {
 func (g *Gate) WithinNoise(gain float64) bool {
 	return math.Abs(gain) <= g.NoiseFloor()
 }
+
+// Bits returns the exact integer encoding of a metric value: the IEEE-754
+// bits mapped to a monotone integer ordering (negative values below zero,
+// positive above). It lets a decision over float64 measurements be stated as
+// a decidable proposition over Ints.
+func Bits(x float64) int {
+	b := int(int64(math.Float64bits(x)))
+	if b < 0 {
+		return ^b
+	}
+	return b - math.MinInt
+}

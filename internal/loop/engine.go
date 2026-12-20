@@ -179,6 +179,22 @@ func (e *Engine) Status() string {
 		e.cfg.Metric, e.bestMetric, e.guard.Iteration(), e.skipped, e.prepared)
 }
 
+// EvalReport renders the X/Y transfer diagnostic (Recurva §5.4) as one line:
+// the mean method-visible metric, the mean sealed held-out metric, and their
+// gap over the paired iterations. It reads the sealed Y channel, so it is a
+// retention/diagnostics surface — never feed it back to the method. With the
+// channel disabled or no paired records it says so.
+func (e *Engine) EvalReport() string {
+	if e.evalCh == nil {
+		return "eval: channel disabled"
+	}
+	t := eval.Diagnose(e.evalCh.Visible(), e.evalCh.Sealed())
+	if t.N == 0 {
+		return "eval: no paired X/Y records yet"
+	}
+	return fmt.Sprintf("eval: n=%d meanX=%.6f meanY=%.6f gap=%.6f", t.N, t.MeanX, t.MeanY, t.Gap)
+}
+
 // runBaseline runs the script as-is to establish the baseline metric.
 func (e *Engine) runBaseline(ctx context.Context, targetFile string) error {
 	log.Println("Running baseline experiment...")

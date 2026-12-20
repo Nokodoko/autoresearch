@@ -29,6 +29,11 @@ type Config struct {
 	// second-opinion re-check in internal/loop (Recurva Finding 3).
 	SecondOpinion bool `mapstructure:"second_opinion"`
 
+	// EvalChannel records method-visible X and sealed held-out Y feedback per
+	// iteration (Recurva X/Y separation); see internal/eval and Engine.
+	// EnableEvalChannel.
+	EvalChannel bool `mapstructure:"eval_channel"`
+
 	// LLM
 	LLMBackend     string  `mapstructure:"llm_backend"`
 	LLMModel       string  `mapstructure:"llm_model"`

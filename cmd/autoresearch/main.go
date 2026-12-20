@@ -144,6 +144,7 @@ func main() {
 	serveFlags.String("llm-backend", "", "LLM provider: claude, openai, llamacpp")
 	serveFlags.String("llm-model", "", "Model name/path")
 	serveFlags.StringVarP(&serveCfgPath, "config", "c", "", "Path to config file")
+	serveFlags.Bool("eval-channel", false, "Record method-visible X and sealed held-out Y feedback per iteration")
 
 	rootCmd.AddCommand(runCmd, initCmd, statusCmd, resultsCmd, marketingCmd, draftsCmd, serveCmd)
 
@@ -382,6 +383,9 @@ func runServe(cmd *cobra.Command, cfgPath string) error {
 	if v, _ := flags.GetString("llm-model"); v != "" {
 		cfg.LLMModel = v
 	}
+	if v, _ := flags.GetBool("eval-channel"); v {
+		cfg.EvalChannel = true
+	}
 	cfg.Resident = true
 	cfg.Parallel = 1
 
@@ -414,11 +418,18 @@ func runServe(cmd *cobra.Command, cfgPath string) error {
 	if err := b.engine.Prepare(ctx); err != nil {
 		return fmt.Errorf("resident prepare: %w", err)
 	}
+	if cfg.EvalChannel {
+		b.engine.EnableEvalChannel()
+	}
 
 	handler := func(ctx context.Context, req resident.Request) (string, error) {
 		switch req.Prompt {
 		case "status", "best", "":
 			return b.engine.Status(), nil
+		case "eval":
+			// Retention/diagnostics surface: it reads the sealed Y channel and
+			// is answered to the caller, never fed back to the method.
+			return b.engine.EvalReport(), nil
 		default:
 			if err := b.engine.Step(ctx); err != nil {
 				return "", fmt.Errorf("iteration failed: %w", err)
