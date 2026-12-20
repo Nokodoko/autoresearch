@@ -9,15 +9,15 @@ import (
 
 // Guard implements safety rails for the experiment loop.
 type Guard struct {
-	maxIterations       int
-	maxConsecFailures   int
-	maxTotalCrashes     int
-	threshold           float64
+	maxIterations     int
+	maxConsecFailures int
+	maxTotalCrashes   int
+	threshold         float64
 
-	consecFailures      int
-	totalCrashes        int
-	totalIterations     int
-	shutdownRequested   atomic.Bool
+	consecFailures    int
+	totalCrashes      int
+	totalIterations   int
+	shutdownRequested atomic.Bool
 }
 
 // New creates a Guard from configuration.
@@ -60,6 +60,14 @@ func (g *Guard) RecordFailure() {
 	g.totalCrashes++
 }
 
+// RecordSkip advances the iteration counter for a deduped proposal that was not
+// run. It counts toward max-iterations (so a run that keeps hitting dedupe
+// terminates) but is neither a success nor a failure, so it leaves the
+// consecutive-failure and crash counters untouched.
+func (g *Guard) RecordSkip() {
+	g.totalIterations++
+}
+
 // RequestShutdown signals the loop to stop after the current iteration.
 func (g *Guard) RequestShutdown() {
 	g.shutdownRequested.Store(true)
@@ -88,11 +96,11 @@ func (g *Guard) MaxIterations() int {
 // Stats returns guard rail statistics.
 func (g *Guard) Stats() GuardStats {
 	return GuardStats{
-		TotalIterations:    g.totalIterations,
-		MaxIterations:      g.maxIterations,
-		ConsecFailures:     g.consecFailures,
-		TotalCrashes:       g.totalCrashes,
-		ShutdownRequested:  g.shutdownRequested.Load(),
+		TotalIterations:   g.totalIterations,
+		MaxIterations:     g.maxIterations,
+		ConsecFailures:    g.consecFailures,
+		TotalCrashes:      g.totalCrashes,
+		ShutdownRequested: g.shutdownRequested.Load(),
 	}
 }
 

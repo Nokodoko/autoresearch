@@ -1,29 +1,32 @@
 # Python-generated files
 __pycache__/
 *.py[oc]
-build/
-dist/
-wheels/
+/build/
+/dist/
+/wheels/
 *.egg-info
 
 # Virtual environments
 .venv
-worktrees/
-results/
-queue/
+
+# Runtime dirs (repo-root only — must NOT match Go source packages like
+# internal/results/, which HEAD's engine.go imports).
+/worktrees/
+/results/
+/queue/
 
 # Agent prompt files (generated per-session by launchers)
 CLAUDE.md
 AGENTS.md
 
 # Experimental code/artifacts
-dev/
+/dev/
 
 # Results file
 results.tsv
 
-# Go binary
-autoresearch
+# Go binary (repo-root only — must NOT match the cmd/autoresearch/ source dir)
+/autoresearch
 
 # autoresearch runtime
 .autoresearch/results.jsonl

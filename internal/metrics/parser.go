@@ -47,12 +47,14 @@ func (p *Parser) IsBetter(newVal, oldVal float64) bool {
 	return newVal < oldVal // minimize
 }
 
-// IsBetterByThreshold returns true if newVal is better than oldVal by at least threshold.
+// IsBetterByThreshold returns true if newVal is better than oldVal by at least
+// threshold. The improvement must be strictly positive AND at least threshold:
+// with threshold 0 an equal metric is NOT an improvement (7 -> 7 is not a keep).
 func (p *Parser) IsBetterByThreshold(newVal, oldVal, threshold float64) bool {
 	if p.direction == "maximize" {
-		return (newVal - oldVal) >= threshold
+		return (newVal-oldVal) > 0 && (newVal-oldVal) >= threshold
 	}
-	return (oldVal - newVal) >= threshold // minimize
+	return (oldVal-newVal) > 0 && (oldVal-newVal) >= threshold // minimize
 }
 
 // Direction returns the optimization direction.

@@ -42,9 +42,9 @@ type Config struct {
 	NoTUI bool `mapstructure:"no_tui"`
 
 	// Paths (derived)
-	WorkDir    string `mapstructure:"-"`
-	ConfigDir  string `mapstructure:"-"`
-	ResultsLog string `mapstructure:"-"`
+	WorkDir     string `mapstructure:"-"`
+	ConfigDir   string `mapstructure:"-"`
+	ResultsLog  string `mapstructure:"-"`
 	WorktreeDir string `mapstructure:"-"`
 
 	// Dry run
@@ -53,6 +53,26 @@ type Config struct {
 	// OpenBrain integration (optional, disabled when OB1URL is empty)
 	OB1URL    string `mapstructure:"ob1_url"`
 	OB1APIKey string `mapstructure:"ob1_api_key"`
+
+	// Always-on supervision (see internal/supervise). When AlwaysOn is set the
+	// loop restarts on exit, writes a heartbeat, honors a stop-file kill switch,
+	// and enforces a per-tick budget. TUI is forced off in this mode.
+	AlwaysOn      bool          `mapstructure:"always_on"`
+	TickBudget    time.Duration `mapstructure:"tick_budget"`
+	RestartDelay  time.Duration `mapstructure:"restart_delay"`
+	MaxRestarts   int           `mapstructure:"max_restarts"`
+	HeartbeatPath string        `mapstructure:"heartbeat_path"`
+	StopPath      string        `mapstructure:"stop_path"`
+
+	// Marketing loop (see internal/marketing). Output is drafts only.
+	MarketingChannel string `mapstructure:"marketing_channel"`
+	DraftsFile       string `mapstructure:"drafts_file"`
+
+	// Resident server (see internal/resident). When Resident is set the loop
+	// builds its engine once and answers fleet_bus prompts over a unix socket,
+	// so live state survives across prompts. TUI is forced off in this mode.
+	Resident     bool   `mapstructure:"resident"`
+	ResidentSock string `mapstructure:"resident_socket"`
 }
 
 // Load reads configuration from file, environment, and applies defaults.
@@ -119,6 +139,35 @@ func Load(configPath string) (*Config, error) {
 		cfg.MetricPattern = fmt.Sprintf(DefaultMetricPatternTemplate, cfg.Metric)
 	}
 
+	// Always-on supervision defaults.
+	if cfg.TickBudget <= 0 {
+		cfg.TickBudget = DefaultTickBudget
+	}
+	if cfg.RestartDelay <= 0 {
+		cfg.RestartDelay = DefaultRestartDelay
+	}
+	if cfg.HeartbeatPath == "" {
+		cfg.HeartbeatPath = filepath.Join(cfg.ConfigDir, "heartbeat.json")
+	}
+	if cfg.StopPath == "" {
+		cfg.StopPath = filepath.Join(cfg.ConfigDir, "STOP")
+	}
+	if cfg.MarketingChannel == "" {
+		cfg.MarketingChannel = DefaultMarketingChannel
+	}
+	if cfg.DraftsFile == "" {
+		cfg.DraftsFile = filepath.Join(cfg.ConfigDir, "drafts.jsonl")
+	}
+	if cfg.ResidentSock == "" {
+		cfg.ResidentSock = filepath.Join(cfg.ConfigDir, "resident.sock")
+	}
+
+	// Always-on and resident modes are unattended: no interactive TUI.
+	if cfg.AlwaysOn || cfg.Resident {
+		cfg.TUI = false
+		cfg.NoTUI = true
+	}
+
 	// NoTUI overrides TUI
 	if cfg.NoTUI {
 		cfg.TUI = false
@@ -144,8 +193,8 @@ func (c *Config) Validate() error {
 	if c.Timeout <= 0 {
 		return fmt.Errorf("--timeout must be > 0")
 	}
-	if c.LLMBackend != "claude" && c.LLMBackend != "openai" && c.LLMBackend != "llamacpp" {
-		return fmt.Errorf("--llm-backend must be 'claude', 'openai', or 'llamacpp', got %q", c.LLMBackend)
+	if c.LLMBackend != "claude" && c.LLMBackend != "openai" && c.LLMBackend != "llamacpp" && c.LLMBackend != "claude-cli" {
+		return fmt.Errorf("--llm-backend must be 'claude', 'openai', 'llamacpp', or 'claude-cli', got %q", c.LLMBackend)
 	}
 	return nil
 }
