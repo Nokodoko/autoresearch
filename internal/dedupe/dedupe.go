@@ -1,12 +1,18 @@
 // Package dedupe prevents the loop from re-running an experiment whose proposed
-// file content has already been tried and did not improve the metric.
+// file content has already been MEASURED and did not improve the metric.
 //
 // The key is a content fingerprint (SHA-256) of the proposed target file. The
-// safety argument: the loop's keep rule compares a single run's metric against a
-// monotonically improving bestMetric (it models no run-to-run variance). Under
-// that same assumption, content that did not improve bestMetric when it was tried
-// cannot improve the now-equal-or-better bestMetric on a re-run. So skipping a
-// previously-non-improving fingerprint cannot skip an improvement.
+// guarantee is deliberately weak and honest: dedupe skips only content that was
+// measured and did not improve. A crash, conflict, or any other outcome without
+// a measured metric is NOT evidence of inferior performance — such content is
+// never recorded as non-improving and may be re-proposed.
+//
+// The safety argument for measured non-improvers: the loop's keep rule compares
+// a single run's metric against a monotonically improving bestMetric (it models
+// no run-to-run variance). Under that same assumption, content that did not
+// improve bestMetric when it was tried cannot improve the now-equal-or-better
+// bestMetric on a re-run. So skipping a previously-measured-non-improving
+// fingerprint cannot skip an improvement.
 //
 // That argument holds only on the SAME host: a metric measured on one host is not
 // comparable to another (different GPU/driver/budget change the number), so an
@@ -43,6 +49,7 @@ type Index struct {
 	mu           sync.RWMutex
 	nonImproving map[string]bool // fingerprint -> seen and did not improve
 	improving    map[string]bool // fingerprint -> seen and improved (keep)
+	seen         map[string]bool // fingerprint -> any recorded outcome (seen)
 }
 
 // NewIndex returns an empty host-agnostic index (used by tests). Production code
@@ -51,6 +58,7 @@ func NewIndex() *Index {
 	return &Index{
 		nonImproving: make(map[string]bool),
 		improving:    make(map[string]bool),
+		seen:         make(map[string]bool),
 	}
 }
 
@@ -80,8 +88,10 @@ func (idx *Index) Seed(all []results.Result) {
 		}
 		if r.Status == "keep" {
 			idx.improving[r.Fingerprint] = true
-		} else {
-			// discard, crash, conflict: did not improve.
+		} else if r.Status == "discard" {
+			// Only a MEASURED outcome (discard) is evidence of non-improvement.
+			// crash/conflict/anything else without a measured metric is not
+			// evidence of inferior performance and must not suppress re-proposal.
 			idx.nonImproving[r.Fingerprint] = true
 		}
 	}
@@ -111,25 +121,35 @@ func (idx *Index) ShouldSkip(fp string) bool {
 
 // Seen reports whether a fingerprint has any recorded outcome at all.
 func (idx *Index) Seen(fp string) bool {
+	if fp == "" {
+		return false
+	}
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
-	return idx.nonImproving[fp] || idx.improving[fp]
+	return idx.seen[fp]
 }
 
 // Mark records a fingerprint's outcome in the live index so a later iteration in
-// the same run sees it without re-reading the log.
-func (idx *Index) Mark(fp string, improved bool) {
+// the same run sees it without re-reading the log. status is the experiment's
+// outcome string: "keep" marks the fingerprint as improving (never skipped);
+// "discard" marks it as measured-non-improving (skipped); any other status
+// (crash, conflict, skip, ...) records nothing — an unmeasured outcome is not
+// evidence of inferior performance, so the content may be re-proposed.
+func (idx *Index) Mark(fp string, status string) {
 	if fp == "" {
 		return
 	}
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
-	if improved {
+	idx.seen[fp] = true
+	switch status {
+	case "keep":
 		idx.improving[fp] = true
 		delete(idx.nonImproving, fp)
-		return
+	case "discard":
+		if !idx.improving[fp] {
+			idx.nonImproving[fp] = true
+		}
 	}
-	if !idx.improving[fp] {
-		idx.nonImproving[fp] = true
-	}
+	// Any other status: no evidence either way; leave the index untouched.
 }

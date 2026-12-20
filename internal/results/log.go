@@ -118,10 +118,10 @@ func (l *Log) ReadLast(n int) ([]Result, error) {
 	return all[len(all)-n:], nil
 }
 
-// BestResult returns the result with the best metric value.
-// For "minimize", best = lowest. For "maximize", best = highest.
-// Determined by looking at the best_metric field progression.
-func (l *Log) BestResult() (Result, error) {
+// BestResult returns the result with the best metric value for the given
+// direction. For "minimize", best = lowest kept value; for "maximize", best =
+// highest kept value. Any other direction is treated as minimize.
+func (l *Log) BestResult(direction string) (Result, error) {
 	all, err := l.ReadAll()
 	if err != nil {
 		return Result{}, err
@@ -132,7 +132,14 @@ func (l *Log) BestResult() (Result, error) {
 
 	best := all[0]
 	for _, r := range all[1:] {
-		if r.Status == "keep" && r.MetricValue < best.MetricValue {
+		if r.Status != "keep" {
+			continue
+		}
+		if direction == "maximize" {
+			if r.MetricValue > best.MetricValue {
+				best = r
+			}
+		} else if r.MetricValue < best.MetricValue {
 			best = r
 		}
 	}
@@ -153,15 +160,24 @@ type Stats struct {
 	ImprovementPct float64
 }
 
-// ComputeStats calculates summary statistics from results.
-func ComputeStats(all []Result) Stats {
+// ComputeStats calculates summary statistics from results. direction selects
+// the optimization sense: "maximize" treats the largest kept value as best and
+// computes improvement as best - baseline; any other value (including "")
+// keeps the minimize semantics (best = smallest kept value, improvement =
+// baseline - best).
+func ComputeStats(all []Result, direction string) Stats {
 	s := Stats{Total: len(all)}
 	if len(all) == 0 {
 		return s
 	}
 
 	s.BaselineMetric = all[0].MetricValue
-	s.BestMetric = math.Inf(1)
+	maximize := direction == "maximize"
+	if maximize {
+		s.BestMetric = math.Inf(-1)
+	} else {
+		s.BestMetric = math.Inf(1)
+	}
 
 	for _, r := range all {
 		switch r.Status {
@@ -174,12 +190,19 @@ func ComputeStats(all []Result) Stats {
 		case "conflict":
 			s.Conflicts++
 		}
-		if r.Status == "keep" && r.MetricValue < s.BestMetric {
+		if r.Status != "keep" {
+			continue
+		}
+		if maximize {
+			if r.MetricValue > s.BestMetric {
+				s.BestMetric = r.MetricValue
+			}
+		} else if r.MetricValue < s.BestMetric {
 			s.BestMetric = r.MetricValue
 		}
 	}
 
-	if s.BestMetric == math.Inf(1) {
+	if math.IsInf(s.BestMetric, 1) || math.IsInf(s.BestMetric, -1) {
 		s.BestMetric = s.BaselineMetric
 	}
 
@@ -188,7 +211,11 @@ func ComputeStats(all []Result) Stats {
 		s.KeepRate = float64(s.Kept) / float64(decided)
 	}
 
-	s.Improvement = s.BaselineMetric - s.BestMetric
+	if maximize {
+		s.Improvement = s.BestMetric - s.BaselineMetric
+	} else {
+		s.Improvement = s.BaselineMetric - s.BestMetric
+	}
 	if s.BaselineMetric != 0 {
 		s.ImprovementPct = s.Improvement / s.BaselineMetric
 	}

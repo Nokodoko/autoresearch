@@ -32,13 +32,33 @@ func TestSkipNonImproving(t *testing.T) {
 	}
 }
 
-func TestSkipCrashAndConflict(t *testing.T) {
+// R4: a crash or conflict is NOT evidence of inferior performance — a
+// fingerprint whose only outcome was a crash must remain re-proposable.
+func TestCrashAndConflictNotSkipped(t *testing.T) {
 	for _, st := range []string{"crash", "conflict"} {
 		fp := Fingerprint("x" + st)
 		idx := BuildIndex([]results.Result{{Fingerprint: fp, Status: st}})
-		if !idx.ShouldSkip(fp) {
-			t.Fatalf("status %q must be skipped", st)
+		if idx.ShouldSkip(fp) {
+			t.Fatalf("status %q must NOT be skipped: an unmeasured outcome is not evidence", st)
 		}
+	}
+}
+
+// R4: a discard IS a measured outcome and must be skipped.
+func TestDiscardIsSkipped(t *testing.T) {
+	fp := Fingerprint("measured worse")
+	idx := BuildIndex([]results.Result{{Fingerprint: fp, Status: "discard"}})
+	if !idx.ShouldSkip(fp) {
+		t.Fatal("a measured discard must be skipped")
+	}
+}
+
+// R4: a keep fingerprint is never skipped.
+func TestKeepNeverSkipped(t *testing.T) {
+	fp := Fingerprint("kept content")
+	idx := BuildIndex([]results.Result{{Fingerprint: fp, Status: "keep"}})
+	if idx.ShouldSkip(fp) {
+		t.Fatal("a keep fingerprint must never be skipped")
 	}
 }
 
@@ -76,14 +96,29 @@ func TestMarkLive(t *testing.T) {
 	if idx.ShouldSkip(fp) {
 		t.Fatal("unseen fingerprint must not skip")
 	}
-	idx.Mark(fp, false)
+	idx.Mark(fp, "discard")
 	if !idx.ShouldSkip(fp) {
-		t.Fatal("after Mark(false) it must skip")
+		t.Fatal("after Mark(discard) it must skip")
 	}
 	// A later improvement overrides the non-improving mark.
-	idx.Mark(fp, true)
+	idx.Mark(fp, "keep")
 	if idx.ShouldSkip(fp) {
-		t.Fatal("after Mark(true) it must never skip")
+		t.Fatal("after Mark(keep) it must never skip")
+	}
+}
+
+// R4: Mark with an unmeasured status (crash/conflict) records nothing — the
+// content stays re-proposable.
+func TestMarkCrashRecordsNothing(t *testing.T) {
+	idx := NewIndex()
+	fp := Fingerprint("cfg")
+	idx.Mark(fp, "crash")
+	if idx.ShouldSkip(fp) {
+		t.Fatal("Mark(crash) must not make a fingerprint skippable")
+	}
+	idx.Mark(fp, "conflict")
+	if idx.ShouldSkip(fp) {
+		t.Fatal("Mark(conflict) must not make a fingerprint skippable")
 	}
 }
 
@@ -93,7 +128,7 @@ func TestMarkLive(t *testing.T) {
 func TestNonImprovingIsPermanent(t *testing.T) {
 	idx := NewIndex()
 	fp := Fingerprint("cfg")
-	idx.Mark(fp, false)
+	idx.Mark(fp, "discard")
 	// Simulate bestMetric rising across many iterations; the skip decision is
 	// independent of bestMetric, which is exactly the safety property.
 	for i := 0; i < 100; i++ {
@@ -152,7 +187,11 @@ func TestConcurrentAccess(t *testing.T) {
 			defer wg.Done()
 			fp := Fingerprint("cfg")
 			idx.ShouldSkip(fp)
-			idx.Mark(fp, n%2 == 0)
+			if n%2 == 0 {
+				idx.Mark(fp, "discard")
+			} else {
+				idx.Mark(fp, "keep")
+			}
 			idx.Seen(fp)
 		}(i)
 	}

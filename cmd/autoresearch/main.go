@@ -667,7 +667,7 @@ func runStatus() error {
 		return nil
 	}
 
-	stats := results.ComputeStats(all)
+	stats := results.ComputeStats(all, cfg.Direction)
 	fmt.Printf("Experiments: %d total (%d keep, %d discard, %d crash)\n",
 		stats.Total, stats.Kept, stats.Discarded, stats.Crashed)
 	fmt.Printf("Keep rate: %.1f%%\n", stats.KeepRate*100)
@@ -695,7 +695,7 @@ func runResults(cmd *cobra.Command) error {
 	last, _ := cmd.Flags().GetInt("last")
 
 	if showBest {
-		best, err := resLog.BestResult()
+		best, err := resLog.BestResult(cfg.Direction)
 		if err != nil {
 			return err
 		}

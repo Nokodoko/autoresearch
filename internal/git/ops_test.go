@@ -162,3 +162,67 @@ func TestReadFileContent(t *testing.T) {
 		t.Errorf("unexpected content: %s", content)
 	}
 }
+
+// R8: ApplyFileContent must reject absolute filenames.
+func TestApplyFileContentRejectsAbsolute(t *testing.T) {
+	dir := t.TempDir()
+	err := ApplyFileContent(dir, "/etc/evil.txt", "x")
+	if err == nil {
+		t.Fatal("absolute filename must be rejected")
+	}
+}
+
+// R8: ApplyFileContent must reject paths that escape dir after cleaning.
+func TestApplyFileContentRejectsEscape(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"../x", "a/../../x", "../../evil"} {
+		if err := ApplyFileContent(dir, name, "x"); err == nil {
+			t.Errorf("path %q must be rejected", name)
+		}
+	}
+}
+
+// R8: a final component that is a symlink pointing outside dir must be rejected.
+func TestApplyFileContentRejectsSymlinkOutside(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(filepath.Join(outside, "target.txt"), filepath.Join(dir, "link.txt")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	if err := ApplyFileContent(dir, "link.txt", "x"); err == nil {
+		t.Fatal("symlink resolving outside dir must be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "target.txt")); err == nil {
+		t.Fatal("nothing may be written through the escaping symlink")
+	}
+}
+
+// R8: a symlink whose target stays inside dir is allowed (ordinary case).
+func TestApplyFileContentAllowsSymlinkInside(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "sub", "real.txt"), filepath.Join(dir, "link.txt")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	if err := ApplyFileContent(dir, "link.txt", "inside\n"); err != nil {
+		t.Fatalf("in-dir symlink must be allowed: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "sub", "real.txt"))
+	if err != nil || string(data) != "inside\n" {
+		t.Fatalf("content not written through in-dir symlink: %v %q", err, string(data))
+	}
+}
+
+// R8: ordinary in-dir paths keep working exactly as before.
+func TestApplyFileContentOrdinaryPath(t *testing.T) {
+	dir := t.TempDir()
+	if err := ApplyFileContent(dir, "sub/deep/file.py", "ok\n"); err != nil {
+		t.Fatalf("ordinary path must work: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "sub", "deep", "file.py"))
+	if err != nil || string(data) != "ok\n" {
+		t.Fatalf("unexpected content: %v %q", err, string(data))
+	}
+}

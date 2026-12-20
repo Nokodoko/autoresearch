@@ -60,6 +60,13 @@ type Server struct {
 	handler Handler
 	ln      net.Listener
 	busy    atomic.Bool
+
+	// RequestTimeout bounds one request end to end: the decode of the
+	// inbound Request and the Handler call share the same deadline, so a
+	// silent client cannot hold a connection open forever and a stuck
+	// Handler is cancelled (releasing the busy guard) at the deadline.
+	// Zero applies DefaultRequestTimeout. Set before Listen/Serve.
+	RequestTimeout time.Duration
 }
 
 // NewServer prepares a unix-socket server at path. It removes a stale socket
@@ -142,8 +149,22 @@ func (s *Server) Serve(ctx context.Context) error {
 // Response, and closes. The busy guard is held for the whole Handler call and
 // released before the response is written, so exactly one Handler runs at a
 // time and a concurrent request is refused rather than serialized behind it.
+//
+// The whole exchange is bounded by RequestTimeout: a read deadline keeps a
+// client that connects and never sends from holding the connection forever,
+// and the Handler runs under a context.WithTimeout of the same budget, so a
+// Handler that never returns is cancelled at the deadline and the busy guard
+// is released instead of wedging every later prompt with ErrBusy.
 func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
+	timeout := s.RequestTimeout
+	if timeout <= 0 {
+		timeout = DefaultRequestTimeout
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		writeResponse(conn, Response{Error: "resident: set read deadline: " + err.Error()})
+		return
+	}
 	var req Request
 	if err := json.NewDecoder(bufio.NewReader(conn)).Decode(&req); err != nil {
 		writeResponse(conn, Response{Error: "resident: bad request: " + err.Error()})
@@ -158,12 +179,31 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 		return
 	}
 	defer s.busy.Store(false)
-	reply, herr := s.handler(ctx, req)
-	if herr != nil {
-		writeResponse(conn, Response{Error: herr.Error()})
-		return
+	hctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	// Run the Handler in its own goroutine so a Handler that ignores ctx and
+	// never returns cannot hold the busy guard past the deadline: the guard
+	// is released when the deadline fires, and the abandoned Handler call is
+	// left to finish on its own (it no longer blocks the loop).
+	type handlerResult struct {
+		reply string
+		err   error
 	}
-	writeResponse(conn, Response{Reply: reply})
+	resultCh := make(chan handlerResult, 1)
+	go func() {
+		reply, herr := s.handler(hctx, req)
+		resultCh <- handlerResult{reply: reply, err: herr}
+	}()
+	select {
+	case res := <-resultCh:
+		if res.err != nil {
+			writeResponse(conn, Response{Error: res.err.Error()})
+			return
+		}
+		writeResponse(conn, Response{Reply: res.reply})
+	case <-hctx.Done():
+		writeResponse(conn, Response{Error: hctx.Err().Error()})
+	}
 }
 
 func writeResponse(w io.Writer, resp Response) {
@@ -206,3 +246,9 @@ func Dial(ctx context.Context, path string, req Request, timeout time.Duration) 
 
 // DefaultDialTimeout bounds a single request/response round-trip.
 const DefaultDialTimeout = 5 * time.Minute
+
+// DefaultRequestTimeout bounds one request end to end on the server side: the
+// inbound decode and the Handler call share this budget. It matches the seat
+// side's fleetbus DefaultLoopTimeout so the client and server agree on how
+// long one prompt may take before it is considered stuck.
+const DefaultRequestTimeout = 10 * time.Minute

@@ -283,7 +283,7 @@ func (e *Engine) runIteration(ctx context.Context, targetFile string, iteration 
 			Host:         e.hostID,
 		}
 		e.resLog.Append(r)
-		e.dedupeIdx.Mark(fp, false)
+		e.dedupeIdx.Mark(fp, "crash")
 		e.writeToOB1(ctx, r)
 		e.guard.RecordFailure()
 
@@ -314,7 +314,7 @@ func (e *Engine) runIteration(ctx context.Context, targetFile string, iteration 
 			Host:         e.hostID,
 		}
 		e.resLog.Append(r)
-		e.dedupeIdx.Mark(fp, false)
+		e.dedupeIdx.Mark(fp, "crash")
 		e.writeToOB1(ctx, r)
 		e.guard.RecordFailure()
 
@@ -353,7 +353,7 @@ func (e *Engine) runIteration(ctx context.Context, targetFile string, iteration 
 		Host:         e.hostID,
 	}
 	e.resLog.Append(r)
-	e.dedupeIdx.Mark(fp, improved)
+	e.dedupeIdx.Mark(fp, status)
 	e.writeToOB1(ctx, r)
 	e.guard.RecordSuccess()
 
@@ -382,7 +382,7 @@ func (e *Engine) sendEvent(ev Event) {
 
 func (e *Engine) printSummary() {
 	allResults, _ := e.resLog.ReadAll()
-	stats := results.ComputeStats(allResults)
+	stats := results.ComputeStats(allResults, e.cfg.Direction)
 
 	fmt.Println("\n--- autoresearch summary ---")
 	fmt.Printf("Total iterations: %d\n", stats.Total)

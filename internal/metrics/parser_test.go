@@ -88,3 +88,47 @@ func TestIsBetterByThreshold(t *testing.T) {
 		t.Error("0.96 is 0.04 better than 1.0, should NOT pass threshold 0.05")
 	}
 }
+
+// R2: with threshold 0 an EQUAL metric must not count as an improvement
+// (the 7 -> 7 keep bug), in both directions.
+func TestIsBetterByThresholdEqualityNotBetter(t *testing.T) {
+	minP := NewParser("", "minimize")
+	maxP := NewParser("", "maximize")
+
+	if minP.IsBetterByThreshold(7, 7, 0) {
+		t.Error("minimize: equal metric (7 -> 7) with threshold 0 must NOT be better")
+	}
+	if maxP.IsBetterByThreshold(7, 7, 0) {
+		t.Error("maximize: equal metric (7 -> 7) with threshold 0 must NOT be better")
+	}
+}
+
+// R2: a strictly positive improvement that is still below the threshold must
+// not count, in both directions.
+func TestIsBetterByThresholdBelowThreshold(t *testing.T) {
+	minP := NewParser("", "minimize")
+	maxP := NewParser("", "maximize")
+
+	if minP.IsBetterByThreshold(0.99, 1.0, 0.05) {
+		t.Error("minimize: 0.01 improvement below threshold 0.05 must NOT be better")
+	}
+	if maxP.IsBetterByThreshold(7.01, 7.0, 0.05) {
+		t.Error("maximize: 0.01 improvement below threshold 0.05 must NOT be better")
+	}
+}
+
+// R2: genuine improvements at or above the threshold still pass, both directions.
+func TestIsBetterByThresholdRealImprovement(t *testing.T) {
+	minP := NewParser("", "minimize")
+	maxP := NewParser("", "maximize")
+
+	if !minP.IsBetterByThreshold(0.90, 1.0, 0) {
+		t.Error("minimize: 0.10 improvement with threshold 0 must be better")
+	}
+	if !maxP.IsBetterByThreshold(8, 7, 0) {
+		t.Error("maximize: 1.0 improvement with threshold 0 must be better")
+	}
+	if !maxP.IsBetterByThreshold(8, 7, 1) {
+		t.Error("maximize: improvement exactly at threshold must be better")
+	}
+}

@@ -190,7 +190,7 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 				Host:         o.hostID,
 			}
 			o.resLog.Append(crResult)
-			o.dedupeIdx.Mark(cr.Fingerprint, cr.Status == "keep")
+			o.dedupeIdx.Mark(cr.Fingerprint, cr.Status)
 			o.writeToOB1(ctx, crResult)
 
 			o.sendEvent(loop.Event{
@@ -256,7 +256,7 @@ func (o *Orchestrator) dispatchParallel(
 		go func(channel int) {
 			defer wg.Done()
 
-			branchName := fmt.Sprintf("%s/exp-%d-ch%d", o.cfg.Branch, iteration, channel)
+			branchName := fmt.Sprintf("%s-exp-%d-ch%d", o.cfg.Branch, iteration, channel)
 
 			// Create worktree
 			wt, err := o.gitOps.CreateWorktree(o.cfg.WorktreeDir, branchName)
@@ -420,7 +420,7 @@ func (o *Orchestrator) writeToOB1(ctx context.Context, r results.Result) {
 
 func (o *Orchestrator) printSummary(bestMetric float64) {
 	allResults, _ := o.resLog.ReadAll()
-	stats := results.ComputeStats(allResults)
+	stats := results.ComputeStats(allResults, o.cfg.Direction)
 
 	fmt.Println("\n--- autoresearch parallel summary ---")
 	fmt.Printf("Total experiments: %d\n", stats.Total)

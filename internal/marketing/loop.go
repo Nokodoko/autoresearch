@@ -83,9 +83,9 @@ func (e *Engine) Run(ctx context.Context) error {
 			if fp == "" {
 				fp = FingerprintContent(d.Channel, d.Title, d.Body)
 			}
-			// Stored drafts are not "improvements"; mark them seen-but-not-improved
-			// so identical copy is skipped on a later tick.
-			e.idx.Mark(fp, false)
+			// Stored drafts are not measured outcomes; they are recorded as
+			// "pending" so identical copy is skipped on a later tick.
+			e.idx.Mark(fp, "pending")
 		}
 	}
 
@@ -129,7 +129,7 @@ func (e *Engine) tick(ctx context.Context, iter int) error {
 	}
 
 	fp := FingerprintContent(channel, content.Title, content.Body)
-	if e.idx.ShouldSkip(fp) {
+	if e.idx.Seen(fp) {
 		e.guard.RecordSkip()
 		log.Printf("marketing: iteration %d SKIP (dedupe): copy %s already drafted", iter, fp[:12])
 		e.send(Event{Type: "skip", Iteration: iter, Channel: channel})
@@ -149,7 +149,7 @@ func (e *Engine) tick(ctx context.Context, iter int) error {
 	if err := e.store.Append(d); err != nil {
 		return fmt.Errorf("storing draft: %w", err)
 	}
-	e.idx.Mark(fp, false)
+	e.idx.Mark(fp, "pending")
 	e.recordToOB1(ctx, d)
 	e.guard.RecordSuccess()
 
