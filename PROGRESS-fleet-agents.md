@@ -120,3 +120,61 @@ go build ./... && go vet ./...
 go test ./internal/supervise/ ./internal/dedupe/ ./internal/host/ \
         ./internal/results/ ./internal/guardrails/ -race
 ```
+
+---
+
+## UPDATE (same session, later) — fleet_bus B-series + resident seat (option B)
+
+The G4/G6 lines above are now STALE. Current state:
+
+**Two branches, two modules** (they cannot import each other — `internal/` is
+module-private; `github.com/Nokodoko/icarus` vs `github.com/n0ko/autoresearch`):
+
+- **icarus** worktree `/home/n0ko/Programs/ai/icarus-wt/fleet-agents`, branch
+  `feat/fleet-agents`: `683316ee` (B0 task-thread bus) → `4afc1aac` (B2 seat
+  registration) → `4365f15c` (step 2 loop client). Package `internal/fleetbus/`.
+- **autoresearch** worktree `/home/n0ko/Programs/autoresearch-wt/obs`, branch
+  `feat/fleet-agents-obs` (superset of `feat/fleet-agents-loop`): `9930262`
+  (observability: marketing/drafts CLI) → `3ead57c` (resident unix-socket
+  server) → `f3b4a44` (serve subcommand). Packages `internal/resident/`,
+  `internal/marketing/`.
+
+**G6 is DONE** (not "not started"): `internal/marketing/` drafts-only loop,
+commit `5193175` on `feat/fleet-agents-loop` (now in obs branch). Safety
+invariant enforced structurally + by reflection test (`DraftStore` has no
+outward method; Append forces pending_review).
+
+**G4 is UNBLOCKED and mostly DONE via option B** (stateful resident loop, not
+cold-start exec). The chain:
+- B0: task-bound messaging over coms hub (`internal/fleetbus/bus.go`).
+- B2: a loop registers as a named seat with a model pin, heartbeats, answers
+  task-bound prompts, deregisters (`internal/fleetbus/seat.go`).
+- step 1: `internal/resident/` unix-socket server; busy guard = single-owner
+  (a concurrent prompt is refused with ErrBusy, not queued).
+- step 1b: `autoresearch serve` builds the engine ONCE, `Prepare`s it, answers
+  prompts from LIVE state (`status`/`best`) or runs one `Step` per prompt.
+  `Engine.Run` factored into `Prepare`+`Step`. Verified end-to-end (baseline
+  runs, socket serves, status prompt returns live best).
+- step 2: `internal/fleetbus/loopclient.go` — a Seat's PromptHandler dials the
+  resident socket and forwards. Wire contract re-declared (cross-module),
+  pinned by `TestLoopClientWireContract`.
+
+**NOT yet done:** no live-hub integration (all seat/client tests use fakes, no
+real coms-serve bound to a fleet project); the Step-on-prompt path needs a live
+LLM (covered structurally, not by a real iteration-over-socket run); B1 (WS
+transport) and B3 (draft/approval human gate on the bus) not built.
+
+**Do NOT `git commit -a` in the autoresearch MAIN checkout** — operator WIP
+(provider.go, claude_cli.go, config.go/main.go claude-cli hunks, orchestrator.go
+branchName) is uncommitted there. All my work is in the two worktrees above.
+
+## Verify commands (B-series)
+
+```
+# icarus side
+cd /home/n0ko/Programs/ai/icarus-wt/fleet-agents
+go build ./... && go test -race ./internal/fleetbus/
+# autoresearch side
+cd /home/n0ko/Programs/autoresearch-wt/obs
+go build ./... && go test -race ./internal/resident/ ./internal/marketing/
+```
