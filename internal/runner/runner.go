@@ -42,6 +42,11 @@ func (r *Runner) Run(ctx context.Context) ExperimentResult {
 
 // RunIn executes the experiment script in a specific directory.
 func (r *Runner) RunIn(ctx context.Context, dir string) ExperimentResult {
+	// A stale bytecode cache can make the run evaluate the previous
+	// candidate (same-second, same-size edits defeat Python's timestamp
+	// validation); purge before every run so measurement matches source.
+	_ = PurgeBytecodeCaches(dir)
+
 	start := time.Now()
 
 	// Build command
